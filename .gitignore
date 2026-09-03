@@ -1,0 +1,33 @@
+# Proprietary Downwell game data
+**/data.win
+**/*.ogg
+**/*.wav
+**/*.mp3
+
+# Local game/install folders
+Downwell/
+game/
+gamedata/
+
+# Build output
+build/
+dist/
+out/
+*.o
+*.a
+*.so
+*.so.*
+
+# Local binaries
+butterscotch
+
+# Archives
+*.zip
+*.7z
+*.rar
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
