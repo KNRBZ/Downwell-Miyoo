@@ -7,7 +7,7 @@ CPU="/mnt/SDCARD/.tmp_update/bin/cpuclock"
 
 mkdir -p "$SAVE"
 : > "$LOG"
-log() { echo "[downwell-v21] $*" >> "$LOG"; }
+log() { echo "[downwell-v381] $*" >> "$LOG"; }
 
 chmod +x "$MYDIR/butterscotch" 2>/dev/null || true
 
@@ -40,7 +40,7 @@ export DOWNWELL_WINDOW_H="$OUT_H"
 
 cd "$MYDIR" || exit 22
 
-log "native Miyoo host ${OUT_W}x${OUT_H}; V20 runtime fixes + corrected builder verification; original data.win"
+log "native Miyoo host ${OUT_W}x${OUT_H}; V38.1 working runner; original data.win"
 
 "$MYDIR/butterscotch" \
     --renderer software \
