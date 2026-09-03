@@ -1,0 +1,9 @@
+#!/bin/sh
+GameName="Downwell"
+GameDir="Downwell"
+GameExecutable="run_downwell.sh"
+GameDataFile="data.win"
+Arguments=""
+KillAudioserver=1
+PerformanceMode=1
+/mnt/SDCARD/Emu/PORTS/launch_standalone.sh "$GameName" "$GameDir" "$GameExecutable" "$Arguments" "$GameDataFile" "$KillAudioserver" "$PerformanceMode"
