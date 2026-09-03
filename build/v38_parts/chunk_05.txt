@@ -1,0 +1,212 @@
+}
+if(-not $dc.Contains("downwellV38MainLargeHostGui")){
+    throw "V38 rmMain Background Helper fehlt"
+}
+if(-not $dc.Contains("V38BG: large rmMain GUI background clipped to side panels")){
+    throw "V38 normaler Background Sidepanel-Pfad fehlt"
+}
+if(-not $dc.Contains("V38BGROT: rotated rmMain GUI background clipped to side panels")){
+    throw "V38 gedrehter Background Sidepanel-Pfad fehlt"
+}
+
+Write-Host "V38 verifiziert: echtes GEM-HIGH bleibt aktiv + rmMain Background hinter Gameplay + rmResult CPU-Shader-Fastpath."
+'@
+
+$patchTempExit = @'
+# === V38 restore process temp before Docker build ===
+$env:TEMP = $V375OriginalTemp
+$env:TMP  = $V375OriginalTmp
+Write-Host "V38 SOURCE: temporaere Patch-Isolation beendet"
+# === end V38 restore process temp ===
+'@
+
+$s = $s.Replace(
+    $BuildAnchor,
+    ($v34 + "`n" + $v36 + "`n" + $v37 + "`n" + $patchTempExit + "`n" + $BuildAnchor)
+)
+
+# V38: Parse den KOMPLETT assemblierten Builder bevor irgendein Docker-/Compile-Schritt startet.
+# Dadurch werden Quote-/Here-String-/PowerShell-Syntaxfehler sofort hier abgefangen.
+$builderTokens = $null
+$builderParseErrors = $null
+[void][System.Management.Automation.Language.Parser]::ParseInput(
+    $s,
+    [ref]$builderTokens,
+    [ref]$builderParseErrors
+)
+if ($builderParseErrors.Count -gt 0) {
+    $msg = ($builderParseErrors | Select-Object -First 8 | ForEach-Object {
+        "Zeile $($_.Extent.StartLineNumber): $($_.Message)"
+    }) -join " | "
+    Fail "V38 assemblierter Builder hat PowerShell-Syntaxfehler: $msg"
+}
+Write-Host "      OK: kompletter V38 Builder wurde von PowerShell selbst geparst." -ForegroundColor Green
+
+[IO.File]::WriteAllText($Builder, $s)
+
+# Bereits VOR dem eigentlichen Build sicherstellen, dass V23/V24 wirklich im Builder steckt.
+$assembled = [IO.File]::ReadAllText($Builder)
+
+# V38 darf NICHT wieder den verworfenen beginFrame/GUI-Flag-Patch enthalten.
+if ($assembled.Contains("downwellV37GuiPass") -or
+    $assembled.Contains("V37 beginFrame drawingToSurface Statement fehlt")) {
+    Fail "V38 enthaelt unerwartet den alten fragilen beginFrame/GUI-Flag-Patch."
+}
+if ($assembled.Contains('Join-Path $env:TEMP "butterscotch-downwell-build"')) {
+    Fail "V38 feste historische SrcRoot wurde nicht ersetzt."
+}
+if (-not $assembled.Contains("butterscotch-downwell-build-v38-")) {
+    Fail "V38 isolierter Source-Root fehlt im assemblierten Builder."
+}
+if (-not $assembled.Contains("downwellV23DirectSolidInstanceCollision")) {
+    Fail "V23 Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("downwellV24PresentApplicationSurface")) {
+    Fail "V24 Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V34ENEMY: RAW draw_self active")) {
+    Fail "V34 Enemy Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V36DPAD: duplicate gamepad dpad pressed path suppressed")) {
+    Fail "V36 D-Pad Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V36.2: exact fast path for binary RGB tints")) {
+    Fail "V36 SW Tint-Fastpath ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V38HUD: HUD helper starts with shader reset")) {
+    Fail "V38 HUD Shader-State Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V38SHADER: suppressed shader_set")) {
+    Fail "V38 shader_set Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V38RESULT: rmResult CPU palette shader bypass active")) {
+    Fail "V38 rmResult Performance-Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains("V38BGROT: rotated rmMain GUI background clipped to side panels")) {
+    Fail "V38 Background-Patch fuer gedrehte Sprites fehlt."
+}
+if (-not $assembled.Contains("downwellV37LargeBlackCenterSprite")) {
+    Fail "V37 Border-Layering-Patch ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains('V38 SOURCE: Patchsuche isoliert auf $SrcRoot')) {
+    Fail "V38 Source-Search-Isolation ist im assemblierten Builder nicht enthalten."
+}
+if (-not $assembled.Contains('$env:TEMP = $SrcRoot')) {
+    Fail "V38 TEMP-Umleitung auf SrcRoot fehlt."
+}
+
+Write-Host "      OK: V23/V24/V34/V36/V37 sind vor Build im Builder nachgewiesen." -ForegroundColor Green
+
+# data.win ist fuer den Compile/Packaging-Schritt nur Platzhalter.
+[IO.File]::WriteAllBytes(
+    (Join-Path $Downwell "data.win"),
+    [byte[]]@()
+)
+
+Write-Host "[4/7] Docker Toolchain pruefen..."
+docker pull aemiii91/miyoomini-toolchain:latest
+if ($LASTEXITCODE -ne 0) {
+    Fail "Miyoo Docker Toolchain konnte nicht geladen werden."
+}
+
+Write-Host "[5/7] ARM32 Runner lokal in Docker bauen..."
+$LogPath = Join-Path (Get-Location) "downwell-v38-build.log"
+
+Push-Location $Downwell
+try {
+    "" | & $PwshExe -NoProfile -File $Builder 2>&1 |
+        Tee-Object -FilePath $LogPath
+
+    if ($LASTEXITCODE -ne 0) {
+        Fail "V38 ARM32 Build fehlgeschlagen. Log: $LogPath"
+    }
+}
+finally {
+    Pop-Location
+}
+
+$Built = Join-Path $Downwell "FINAL_SD\Roms\PORTS\Games\Downwell\butterscotch"
+if (-not (Test-Path $Built)) {
+    Fail "Build meldete Erfolg, aber butterscotch fehlt."
+}
+
+Write-Host "[6/7] ARM-Datei pruefen..."
+$size = (Get-Item $Built).Length
+if ($size -lt 100000) {
+    Fail "butterscotch ist unerwartet klein ($size Bytes)."
+}
+
+Write-Host "[7/7] Ausgabe erzeugen..."
+$Out = Join-Path (Get-Location) "Downwell_V38_Output"
+if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+New-Item -ItemType Directory -Path $Out | Out-Null
+
+Copy-Item $Built (Join-Path $Out "butterscotch")
+Copy-Item $LogPath (Join-Path $Out "build.log")
+
+$sha = (Get-FileHash (Join-Path $Out "butterscotch") -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(
+    (Join-Path $Out "SHA256.txt"),
+    "$sha  butterscotch`n"
+)
+
+$readme = @"
+DOWNWELL MIYOO V38
+
+Auf der SD-Karte NUR ersetzen:
+Roms/PORTS/Games/Downwell/butterscotch
+
+Nicht ersetzen:
+- data.win
+- audiogroup*.dat
+- ogg-Dateien
+- INI-Dateien
+
+V34:
+- basiert auf dem byteverifizierten V22 Builder und der bekannten erfolgreichen V23-V32 Patch-Kette
+- komplette Enemy-Hierarchie unter object 83 nutzt RAW Renderer_drawSelf
+- eigener Enemy Draw-/Shader-/Surface-Pass wird fuer diesen Test umgangen
+- KEIN V33 per-instance Blend-Reset
+- GUI/Deathscreen neutralisiert nur einen noch aktiven Shader
+- Laser collision_line bbox fallback
+
+V36:
+- KEINE neuen Waffen-/Collision-Aenderungen
+- D-Pad Menu-Pressed wird nicht mehr doppelt als Keyboard + gp_pad gewertet
+- schnelle exakte Schwarz/Rot/Weiss-Tints fuer den SDL1 Software-Renderer
+- schneller opaker HLine/Rectangle-Pfad fuer Results/Death/Menu
+- Enemy RAW Draw aus V34 bleibt unveraendert
+
+V38 Build-Isolation:
+- jeder Build nutzt einen eigenen TEMP Source-Root; alte/gesperrte Docker-Buildordner blockieren nicht mehr
+
+V38:
+- scrDrawHud4x3Top wird NICHT mehr unterdrueckt; das echte GEM-HIGH darf normal gezeichnet werden
+- HUD-Helfer starten shader-neutral; Gameplay-Palette-Shader duerfen Health/Gems/Ammo/GEM-HIGH nicht verfaerben
+- grosse GUI-Backgrounds werden ausschliesslich in rmMain und nur in den Seitenbereichen gezeichnet
+- auch gedrehte grosse Background-Sprites werden abgefangen
+- rmResult (Room 16 laut Hardware-Log) umgeht Downwells teuren CPU-Palette-Shader
+- V34 Enemy RAW Draw und V36 D-Pad bleiben unveraendert
+
+Erwartete Laufzeitmarker:
+V38HUD: HUD helper starts with shader reset ...
+V38SHADER: suppressed shader_set ... (nur wenn HUD/rmResult einen Shader setzen will)
+V38RESULT: rmResult CPU palette shader bypass active
+V38BG: ... oder V38BGROT: ... (bei aktivem grossen Background)
+V37BORDER: ... kann zusaetzlich als schwarzer-Fill-Fallback erscheinen
+V36DPAD: duplicate gamepad dpad pressed path suppressed ...
+V34ENEMY: RAW draw_self active ...
+Optional bei Laser-Fallback:
+V34LASER: bbox fallback ...
+"@
+[IO.File]::WriteAllText((Join-Path $Out "README.txt"), $readme)
+
+Write-Host ""
+Write-Host "====================================================="
+Write-Host " V38 BUILD FERTIG" -ForegroundColor Green
+Write-Host "====================================================="
+Write-Host "Runner:  $(Join-Path $Out 'butterscotch')"
+Write-Host "SHA256:  $sha"
+Write-Host "Log:     $(Join-Path $Out 'build.log')"
+Write-Host ""
+Write-Host "Auf dem Miyoo nur die Datei 'butterscotch' ersetzen."
