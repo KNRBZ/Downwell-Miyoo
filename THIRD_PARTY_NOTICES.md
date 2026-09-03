@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project is an unofficial community port and depends on software and game data that are not owned by this repository.
+This project is an unofficial community port and depends on software and game data not owned by this repository.
 
 ## Downwell
 
@@ -8,18 +8,28 @@ Downwell and its commercial game data are owned by their respective copyright ho
 
 This repository does not grant any rights to redistribute Downwell's proprietary game assets. Users must provide their own legally obtained game files where required.
 
-## Butterscotch runner
+## Butterscotch
 
-The working Miyoo port uses a `butterscotch` runner binary derived from the open-source Butterscotch project / related Miyoo work.
+The Miyoo runner is derived from the open-source Butterscotch project. The recovered historical source line identifies `cobaltgit/Butterscotch` / `onion-v2` as the underlying runner source used by the port's build chain.
 
-The exact upstream revision and local modifications used for the working binary are still being reconstructed. Before the runner source is added to this repository, its original license files, copyright notices, source history, and applicable source-distribution obligations must be preserved.
+That upstream source is licensed under the **GNU Affero General Public License, version 3 (AGPL-3.0)**. Upstream copyright, attribution and license notices remain applicable to the covered source and modifications.
 
-Do not remove upstream attribution or replace an upstream license with a different license.
+The Downwell-specific runner modifications must not be relicensed as MIT or another incompatible blanket license.
+
+## Miyoo toolchain
+
+The recovered V38 builder uses the Docker image:
+
+```text
+aemiii91/miyoomini-toolchain:latest
+```
+
+The toolchain and components inside it retain their respective licenses.
 
 ## SDL and other libraries
 
-Third-party libraries retain their own licenses. If binaries or source for these libraries are distributed in a future release, the corresponding license notices must be included as required by those projects.
+Third-party libraries retain their own licenses. A separately distributed SDL binary is not authored by this repository and must be accompanied by the notices/source availability required by its applicable license.
 
-## Repository-authored files
+## Repository-authored launcher/documentation files
 
-A final license for files authored specifically for this repository will be selected after the provenance of the runner and launcher components has been fully documented. Until then, no blanket license should be assumed for the entire repository.
+Launcher scripts and documentation authored specifically for this port are separate from proprietary Downwell game data. Nothing in this repository grants rights to Downwell's commercial assets.
