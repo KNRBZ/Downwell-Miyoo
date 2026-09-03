@@ -1,0 +1,250 @@
+
+Write-Host "V37 targets:"
+Write-Host "  VM:   $($vm.FullName)"
+Write-Host "  DRAW: $($swDrawing.FullName)"
+
+# ==============================================================
+# A) GEM-HIGH / HUD SHADER STATE + RESULT ROOM
+#
+# V38 proved that scrDrawHud4x3Top is actually called on hardware, but
+# completely skipping that helper is too coarse: it can also remove parts of
+# the real top HUD. V38 lets the original script execute and fixes the actual
+# software-renderer problem instead:
+#   - entering the Downwell HUD helpers starts from shader=none
+#   - shader_set from HUD helpers is ignored on the host GUI
+#   - rmResult (room 16 from hardware log) never pays the CPU palette shader
+# ==============================================================
+
+$vmSource=$null
+foreach($root in $roots){
+    if(-not $root -or -not(Test-Path $root)){continue}
+    if(-not $vmSource){
+        $vmSource=Get-ChildItem $root -Filter vm.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+}
+if(-not $vmSource){throw "V38 vm.c fehlt"}
+
+Write-Host "  VMCORE: $($vmSource.FullName)"
+
+# --- Reset shader on entry to the HUD scripts, but DO NOT skip the script. ---
+$vcore=Get-Content -Raw $vmSource.FullName
+
+$callToken='RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t argCount) {'
+$callStart=$vcore.IndexOf($callToken,[StringComparison]::Ordinal)
+if($callStart -lt 0){
+    throw "V38 VM_callCodeIndex Funktion nicht gefunden"
+}
+
+$codeToken='CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];'
+$codePos=$vcore.IndexOf($codeToken,$callStart,[StringComparison]::Ordinal)
+if($codePos -lt 0){
+    throw "V38 CodeEntry Statement in VM_callCodeIndex nicht gefunden"
+}
+
+$coreInsertPos=$codePos+$codeToken.Length
+$hudReset=@"
+
+    // V38: keep the real Downwell HUD code, but never let a gameplay palette
+    // shader leak into Health/Gems/Ammo/GEM-HIGH.
+    if (ctx != nullptr &&
+        ctx->runner != nullptr &&
+        ctx->runner->renderer != nullptr &&
+        ctx->dataWin != nullptr &&
+        ctx->dataWin->gen8.name != nullptr &&
+        strcmp(ctx->dataWin->gen8.name, "Downwell_v1_0_5") == 0 &&
+        code->name != nullptr &&
+        ctx->currentEventType == EVENT_DRAW &&
+        (strstr(code->name, "gml_Script_scrDrawHud") == code->name ||
+         strstr(code->name, "gml_Script_scrDrawGem") == code->name ||
+         strstr(code->name, "gml_Script_drawSpriteGem") == code->name ||
+         strstr(code->name, "gml_Script_drawSpriteAmmo") == code->name)) {
+
+        if (ctx->runner->renderer->currentShader >= 0)
+            ctx->runner->renderer->vtable->gpuResetShader(ctx->runner->renderer);
+
+        static bool v38HudResetLogged = false;
+        if (!v38HudResetLogged) {
+            fprintf(stderr,
+                "V38HUD: HUD helper starts with shader reset; original GEM-HIGH draw preserved\n");
+            v38HudResetLogged = true;
+        }
+    }
+"@
+
+$vcore=$vcore.Insert($coreInsertPos,$hudReset)
+[IO.File]::WriteAllText($vmSource.FullName,$vcore)
+
+# --- Block expensive/wrong palette shaders only in HUD helpers and rmResult. ---
+$v=Get-Content -Raw $vm.FullName
+
+$shaderFunc='static RValue builtin_shader_set('
+$shaderStart=$v.IndexOf($shaderFunc,[StringComparison]::Ordinal)
+if($shaderStart -lt 0){
+    throw "V38 builtin_shader_set Funktion nicht gefunden"
+}
+
+$shaderNext=$v.IndexOf("`nstatic RValue ",$shaderStart+$shaderFunc.Length,[StringComparison]::Ordinal)
+if($shaderNext -lt 0){$shaderNext=$v.Length}
+
+$shaderBody=$v.Substring($shaderStart,$shaderNext-$shaderStart)
+$shaderIdPattern='int32_t\s+ShaderID\s*=\s*\(int32_t\)\s*RValue_toReal\s*\(\s*args\[0\]\s*\)\s*;'
+$shaderIdMatch=[regex]::Match($shaderBody,$shaderIdPattern)
+if(-not $shaderIdMatch.Success){
+    throw "V38 ShaderID Statement nicht gefunden"
+}
+
+$shaderInsertPos=$shaderStart+$shaderIdMatch.Index+$shaderIdMatch.Length
+$shaderGuard=@"
+
+    if (ctx != nullptr &&
+        ctx->runner != nullptr &&
+        ctx->runner->renderer != nullptr &&
+        ctx->runner->dataWin != nullptr &&
+        ctx->runner->dataWin->gen8.name != nullptr &&
+        strcmp(ctx->runner->dataWin->gen8.name, "Downwell_v1_0_5") == 0) {
+
+        const char* v38Caller = VM_getCallerName(ctx);
+        bool v38ResultRoom = ctx->runner->currentRoomIndex == 16;
+        bool v38HudCaller =
+            v38Caller != nullptr &&
+            (strstr(v38Caller, "scrDrawHud") != nullptr ||
+             strstr(v38Caller, "scrDrawGem") != nullptr ||
+             strstr(v38Caller, "drawSpriteGem") != nullptr ||
+             strstr(v38Caller, "drawSpriteAmmo") != nullptr ||
+             strstr(v38Caller, "DrawBorder") != nullptr ||
+             strstr(v38Caller, "BorderText") != nullptr);
+
+        if (v38ResultRoom || v38HudCaller) {
+            static int32_t v38ShaderLogCount = 0;
+            if (v38ShaderLogCount < 16) {
+                fprintf(stderr,
+                    "V38SHADER: suppressed shader_set id=%d room=%d caller=%s\n",
+                    ShaderID,
+                    ctx->runner->currentRoomIndex,
+                    v38Caller != nullptr ? v38Caller : "?");
+                v38ShaderLogCount++;
+            }
+
+            if (ctx->runner->renderer->currentShader >= 0)
+                ctx->runner->renderer->vtable->gpuResetShader(ctx->runner->renderer);
+            return RValue_makeUndefined();
+        }
+    }
+"@
+
+$v=$v.Insert($shaderInsertPos,$shaderGuard)
+[IO.File]::WriteAllText($vm.FullName,$v)
+
+# B) BORDER / BACKGROUND LAYERING
+#
+# V24 must present application_surface BEFORE GUI so Health/Ammo survive.
+# Downwell's selectable border/background is also drawn in GUI. Some variants
+# contain an opaque black centre and therefore cover the already presented game.
+#
+# We keep V24 order, but only for a VERY LARGE host-GUI sprite/fill whose source
+# centre is opaque black, we punch out the exact aspect-correct game viewport.
+# Small HUD elements, GEM-HIGH, Health, Ammo, Gems are never affected.
+# ==============================================================
+
+$d=Get-Content -Raw $swDrawing.FullName
+
+# Complete Runner definition is needed for runner->inGuiPass/guiPassTarget.
+if(-not $d.Contains('#include "runner.h"')){
+    $incToken='#include "sw_renderer_private.h"'
+    $incPos=$d.IndexOf($incToken,[StringComparison]::Ordinal)
+    if($incPos -lt 0){
+        throw "V37 sw_drawing include-Anker nicht gefunden"
+    }
+    $incPos += $incToken.Length
+    $d=$d.Insert($incPos,"`n#include `"runner.h`"")
+}
+
+$spriteToken='static void swrDrawSpriteInternal('
+$spriteStart=$d.IndexOf($spriteToken,[StringComparison]::Ordinal)
+if($spriteStart -lt 0){
+    throw "V37 swrDrawSpriteInternal Funktion nicht gefunden"
+}
+
+# V37.1: no nested PowerShell here-string here. The C helper is encoded
+# so the outer $v37=@' ... '@ remains syntactically unambiguous.
+$borderHelpers=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('Ly8gPT09IERvd253ZWxsIFYzNyBHVUkgYm9yZGVyL2JhY2tncm91bmQgbGF5ZXJpbmcgPT09PT09PT09PT09PT09PT09PT09PT09PT0Kc3RhdGljIGJvb2wgZG93bndlbGxWMzdJc0hvc3RHdWkoU1dSZW5kZXJlciogc3dyKQp7CiAgICBpZiAoc3dyID09IE5VTEwpIHJldHVybiBmYWxzZTsKICAgIFJlbmRlcmVyKiByZW5kZXJlciA9ICZzd3ItPmJhc2U7CiAgICBSdW5uZXIqIHJ1bm5lciA9IHJlbmRlcmVyLT5ydW5uZXI7CiAgICByZXR1cm4gcnVubmVyICE9IE5VTEwgJiYKICAgICAgICAgICByZW5kZXJlci0+ZGF0YVdpbiAhPSBOVUxMICYmCiAgICAgICAgICAgcmVuZGVyZXItPmRhdGFXaW4tPmdlbjgubmFtZSAhPSBOVUxMICYmCiAgICAgICAgICAgc3RyY21wKHJlbmRlcmVyLT5kYXRhV2luLT5nZW44Lm5hbWUsICJEb3dud2VsbF92MV8wXzUiKSA9PSAwICYmCiAgICAgICAgICAgcnVubmVyLT5pbkd1aVBhc3MgJiYKICAgICAgICAgICBydW5uZXItPmd1aVBhc3NUYXJnZXQgPT0gUkVOREVSX1RBUkdFVF9IT1NUX0ZSQU1FQlVGRkVSICYmCiAgICAgICAgICAgIXN3ci0+ZHJhd2luZ1RvU3VyZmFjZTsKfQoKc3RhdGljIGJvb2wgZG93bndlbGxWMzdHYW1lVmlld3BvcnQoU1dSZW5kZXJlciogc3dyLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBpbnQqIG91dEwsIGludCogb3V0VCwgaW50KiBvdXRSLCBpbnQqIG91dEIpCnsKICAgIGlmICghZG93bndlbGxWMzdJc0hvc3RHdWkoc3dyKSkgcmV0dXJuIGZhbHNlOwoKICAgIFJlbmRlcmVyKiByZW5kZXJlciA9ICZzd3ItPmJhc2U7CiAgICBSdW5uZXIqIHJ1bm5lciA9IHJlbmRlcmVyLT5ydW5uZXI7CiAgICBpbnQzMl90IGFwcElkID0gcnVubmVyLT5hcHBsaWNhdGlvblN1cmZhY2VJZDsKICAgIGlmIChhcHBJZCA8IDAgfHwKICAgICAgICAoc2l6ZV90KWFwcElkID49IHN3ci0+c3VyZmFjZUNvdW50IHx8CiAgICAgICAgc3dyLT5zdXJmYWNlc1thcHBJZF0gPT0gTlVMTCB8fAogICAgICAgIHN3ci0+c3VyZmFjZXNbYXBwSWRdLT50ZXh0dXJlID09IE5VTEwpCiAgICAgICAgcmV0dXJuIGZhbHNlOwoKICAgIFNXVGV4dHVyZSogYXBwID0gc3dyLT5zdXJmYWNlc1thcHBJZF0tPnRleHR1cmU7CiAgICBpZiAoYXBwLT53aWR0aCA8PSAwIHx8IGFwcC0+aGVpZ2h0IDw9IDAgfHwKICAgICAgICBzd3ItPndpZHRoIDw9IDAgfHwgc3dyLT5oZWlnaHQgPD0gMCkKICAgICAgICByZXR1cm4gZmFsc2U7CgogICAgaW50IG91dFcgPSBzd3ItPndpZHRoOwogICAgaW50IG91dEggPSAoaW50KSgoKGludDY0X3QpYXBwLT5oZWlnaHQgKiBzd3ItPndpZHRoKSAvIGFwcC0+d2lkdGgpOwogICAgaWYgKG91dEggPiBzd3ItPmhlaWdodCkgewogICAgICAgIG91dEggPSBzd3ItPmhlaWdodDsKICAgICAgICBvdXRXID0gKGludCkoKChpbnQ2NF90KWFwcC0+d2lkdGggKiBzd3ItPmhlaWdodCkgLyBhcHAtPmhlaWdodCk7CiAgICB9CiAgICBpZiAob3V0VyA8IDEgfHwgb3V0SCA8IDEpIHJldHVybiBmYWxzZTsKCiAgICBpbnQgbGVmdCA9IChzd3ItPndpZHRoIC0gb3V0VykgLyAyOwogICAgaW50IHRvcCAgPSAoc3dyLT5oZWlnaHQgLSBvdXRIKSAvIDI7CgogICAgKm91dEwgPSBsZWZ0OwogICAgKm91dFQgPSB0b3A7CiAgICAqb3V0UiA9IGxlZnQgKyBvdXRXOwogICAgKm91dEIgPSB0b3AgKyBvdXRIOwogICAgcmV0dXJuIHRydWU7Cn0KCnN0YXRpYyBib29sIGRvd253ZWxsVjM3UG9pbnRJbnNpZGVHYW1lVmlld3BvcnQoU1dSZW5kZXJlciogc3dyLCBpbnQgeCwgaW50IHkpCnsKICAgIGludCBsLCB0LCByLCBiOwogICAgaWYgKCFkb3dud2VsbFYzN0dhbWVWaWV3cG9ydChzd3IsICZsLCAmdCwgJnIsICZiKSkgcmV0dXJuIGZhbHNlOwogICAgcmV0dXJuIHggPj0gbCAmJiB4IDwgciAmJiB5ID49IHQgJiYgeSA8IGI7Cn0KCnN0YXRpYyBib29sIGRvd253ZWxsVjM3TGFyZ2VCbGFja0NlbnRlclNwcml0ZSgKICAgIFNXUmVuZGVyZXIqIHN3ciwgU1dUZXh0dXJlKiB0ZXh0dXJlLAogICAgaW50IHN4LCBpbnQgc3ksIGludCBzdywgaW50IHNoLAogICAgaW50IGR3LCBpbnQgZGgpCnsKI2lmIFBJWEVMX1NJWkUgIT0gMzIKICAgICh2b2lkKXN3cjsgKHZvaWQpdGV4dHVyZTsgKHZvaWQpc3g7ICh2b2lkKXN5OwogICAgKHZvaWQpc3c7ICh2b2lkKXNoOyAodm9pZClkdzsgKHZvaWQpZGg7CiAgICByZXR1cm4gZmFsc2U7CiNlbHNlCiAgICBpZiAoIWRvd253ZWxsVjM3SXNIb3N0R3VpKHN3cikgfHwgdGV4dHVyZSA9PSBOVUxMIHx8IHRleHR1cmUtPmJ1ZmZlciA9PSBOVUxMKQogICAgICAgIHJldHVybiBmYWxzZTsKCiAgICAvLyBPbmx5IG5lYXItZnVsbHNjcmVlbiBHVUkgYXJ0IGNhbiBiZSBhIHNlbGVjdGFibGUgYm9yZGVyL2JhY2tncm91bmQuCiAgICBpZiAoZHcgPCAoKGludClzd3ItPndpZHRoICogMykgLyA0IHx8CiAgICAgICAgZGggPCAoKGludClzd3ItPmhlaWdodCAqIDMpIC8gNCkKICAgICAgICByZXR1cm4gZmFsc2U7CgogICAgaWYgKHN3IDw9IDAgfHwgc2ggPD0gMCkgcmV0dXJuIGZhbHNlOwogICAgaW50IGN4ID0gc3ggKyBzdyAvIDI7CiAgICBpbnQgY3kgPSBzeSArIHNoIC8gMjsKICAgIGlmIChjeCA8IDAgfHwgY3kgPCAwIHx8IGN4ID49IHRleHR1cmUtPndpZHRoIHx8IGN5ID49IHRleHR1cmUtPmhlaWdodCkKICAgICAgICByZXR1cm4gZmFsc2U7CgogICAgUGl4ZWwzMkFSR0IgcDsKICAgIHAubCA9IHRleHR1cmUtPmJ1ZmZlcltjeSAqIHRleHR1cmUtPndpZHRoICsgY3hdOwoKICAgIC8vIFRoZSBicm9rZW4gRG93bndlbGwgYm9yZGVyIHZhcmlhbnRzIGhhdmUgYW4gb3BhcXVlIGJsYWNrIHBsYXlmaWVsZAogICAgLy8gY2VudHJlLiBUaGF0IGNlbnRyZSBiZWxvbmdzIEJFSElORCBhcHBsaWNhdGlvbl9zdXJmYWNlLCBub3QgYWJvdmUgaXQuCiAgICByZXR1cm4gcC5wLmEgPj0gMjQwICYmIHAucC5yIDw9IDggJiYgcC5wLmcgPD0gOCAmJiBwLnAuYiA8PSA4OwojZW5kaWYKfQoKc3RhdGljIGJvb2wgZG93bndlbGxWMzdMYXJnZUJsYWNrR3VpRmlsbCgKICAgIFNXUmVuZGVyZXIqIHN3ciwgaW50IHgsIGludCB5LCBpbnQgdywgaW50IGgsCiAgICB1aW50cGl4ZWxfdCBjb2xvciwgaW50IGFscGhhKQp7CiNpZiBQSVhFTF9TSVpFICE9IDMyCiAgICAodm9pZClzd3I7ICh2b2lkKXg7ICh2b2lkKXk7ICh2b2lkKXc7ICh2b2lkKWg7CiAgICAodm9pZCljb2xvcjsgKHZvaWQpYWxwaGE7CiAgICByZXR1cm4gZmFsc2U7CiNlbHNlCiAgICBpZiAoIWRvd253ZWxsVjM3SXNIb3N0R3VpKHN3cikpIHJldHVybiBmYWxzZTsKICAgIGlmICh3IDwgKChpbnQpc3dyLT53aWR0aCAqIDMpIC8gNCB8fAogICAgICAgIGggPCAoKGludClzd3ItPmhlaWdodCAqIDMpIC8gNCkKICAgICAgICByZXR1cm4gZmFsc2U7CiAgICBpZiAoYWxwaGEgPCAyNDApIHJldHVybiBmYWxzZTsKCiAgICBQaXhlbDMyQVJHQiBwOwogICAgcC5sID0gY29sb3I7CiAgICByZXR1cm4gcC5wLnIgPD0gOCAmJiBwLnAuZyA8PSA4ICYmIHAucC5iIDw9IDg7CiNlbmRpZgp9Ci8vID09PSBlbmQgRG93bndlbGwgVjM3ID09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09'))
+
+$d=$d.Insert($spriteStart,$borderHelpers+"`n")
+
+# Re-find function after helper insertion.
+$spriteStart=$d.IndexOf($spriteToken,[StringComparison]::Ordinal)
+$spriteNext=$d.IndexOf('static void swrDrawSpriteRotatedInternal(',$spriteStart,[StringComparison]::Ordinal)
+if($spriteNext -lt 0){
+    throw "V37 swrDrawSpriteInternal Funktionsende nicht gefunden"
+}
+$spriteBody=$d.Substring($spriteStart,$spriteNext-$spriteStart)
+
+# Add the punch decision after src/dst alpha have been calculated.
+$alphaToken='int invalpha = swrCalcDstAlpha(swr, alpha);'
+$alphaPos=$spriteBody.IndexOf($alphaToken,[StringComparison]::Ordinal)
+if($alphaPos -lt 0){
+    throw "V37 Sprite invalpha Statement nicht gefunden"
+}
+$alphaInsertPos=$alphaPos+$alphaToken.Length
+
+$spriteDecision=@"
+
+
+    bool v37PunchGameViewport =
+        downwellV37LargeBlackCenterSprite(
+            swr, texture, sx, sy, sw, sh, dw, dh);
+    if (v37PunchGameViewport) {
+        static bool v37BorderLogged = false;
+        if (!v37BorderLogged) {
+            fprintf(stderr,
+                "V37BORDER: large opaque-black GUI centre moved behind application_surface\n");
+            v37BorderLogged = true;
+        }
+    }
+"@
+
+$spriteBody=$spriteBody.Insert($alphaInsertPos,$spriteDecision)
+
+# Insert a per-destination-pixel centre clip in both normal/scaled sprite loops.
+# Function-scoped, whitespace-independent; if source evolves, we report count
+# before touching it rather than using a brittle full-loop anchor.
+$pixelPattern='(?m)^(\s*)uintpixel_t\s+pixel\s*='
+$pixelMatches=[regex]::Matches($spriteBody,$pixelPattern)
+if($pixelMatches.Count -ge 1){
+    $spriteBody=[regex]::Replace(
+        $spriteBody,
+        $pixelPattern,
+        '$1if (v37PunchGameViewport && downwellV37PointInsideGameViewport(swr, dx + x, dy + y)) continue;'+"`n"+'$1uintpixel_t pixel ='
+    )
+    Write-Host "V37: Border centre-clip in $($pixelMatches.Count) Sprite-Loops installiert."
+}else{
+    # Non-critical: shader fix + rectangle fallback still build.
+    Write-Host "V37 WARN: keine Sprite pixel-Loops gefunden; Sprite-Border-Fallback ausgelassen."
+}
+
+$d=$d.Substring(0,$spriteStart)+$spriteBody+$d.Substring($spriteNext)
+
+# Optional large black GUI rectangle fallback. This is intentionally optional:
+# never abort an otherwise-good build only because this helper source evolved.
+$fillToken='void swrFillRectangle(Renderer* renderer'
+$fillStart=$d.IndexOf($fillToken,[StringComparison]::Ordinal)
+if($fillStart -ge 0){
+    $fillNext=$d.IndexOf('void swrFillRectangleColor(',$fillStart,[StringComparison]::Ordinal)
+    if($fillNext -gt $fillStart){
+        $fillBody=$d.Substring($fillStart,$fillNext-$fillStart)
+        $fillStable='if (xd <= 0 || yd <= 0) return;'
+        $fillStablePos=$fillBody.IndexOf($fillStable,[StringComparison]::Ordinal)
+
+        if($fillStablePos -ge 0){
+            $fillInsertPos=$fillStablePos+$fillStable.Length
+            $fillPatch=@"
+
+
+    if (downwellV37LargeBlackGuiFill(swr, x1i, y1i, xd, yd, pxcolor, alphaInt)) {
+        int v37L, v37T, v37R, v37B;
+        if (downwellV37GameViewport(swr, &v37L, &v37T, &v37R, &v37B)) {
+            static bool v37FillLogged = false;
+            if (!v37FillLogged) {
+                fprintf(stderr,
+                    "V37BORDER: large black GUI fill centre punched for application_surface\n");
