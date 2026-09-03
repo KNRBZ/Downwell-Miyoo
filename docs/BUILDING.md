@@ -9,6 +9,31 @@ The recovered V38 bootstrap was designed for Windows and uses:
 - Docker Desktop
 - `aemiii91/miyoomini-toolchain:latest`
 
+## Reconstruct the recovered V38 bootstrap
+
+The recovered 1462-line bootstrap is stored losslessly in six text parts under `build/v38_parts/`.
+
+From the repository root, run:
+
+```powershell
+pwsh -File .\build\RECONSTRUCT_V38.ps1
+```
+
+This creates:
+
+```text
+build/BUILD_DOWNWELL_V38_BOOTSTRAP.ps1
+```
+
+The reconstruction script verifies:
+
+```text
+lines:  1462
+SHA256: c42829bfda88e087a15ac214315091802e661e76adceec8e9b442dc018b88f22
+```
+
+A mismatch aborts reconstruction.
+
 ## Recovered build chain
 
 V38 clones the historical project state:
@@ -30,6 +55,16 @@ It then reconstructs the known source/build chain rather than guessing at a mode
 7. apply V37/V38 HUD, border/background and result-screen changes
 8. build the ARM32 runner with the Miyoo Docker toolchain
 9. output `butterscotch`, `build.log` and `SHA256.txt`
+
+## Run the V38 build
+
+After reconstruction:
+
+```powershell
+pwsh -File .\build\BUILD_DOWNWELL_V38_BOOTSTRAP.ps1
+```
+
+The bootstrap can restart itself under PowerShell 7 when necessary.
 
 ## Integrity checks in the recovered bootstrap
 
