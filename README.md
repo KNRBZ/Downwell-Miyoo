@@ -4,7 +4,15 @@ Unofficial community port of **Downwell** for the Miyoo Mini and Miyoo Mini Plus
 
 ## Status
 
-The latest recovered development state is **V38**. The original V38 bootstrap was recovered from the development project and documents/reconstructs the full historical Downwell patch chain used for the ARM32 Butterscotch runner.
+The latest fully recovered build script is **V38**. The original V38 bootstrap was recovered from the development project and reconstructs the historical Downwell patch chain used for the ARM32 Butterscotch runner.
+
+A known-working hardware binary has also been preserved and inspected. Its SHA256 is:
+
+```text
+3517995f0223210b08184797c6f11badc5ff777ff0a1ef695bfb2688cf87d343
+```
+
+That working binary contains an additional `V381LASER` marker and is therefore a later **V38.1-style laser test build**, not byte-for-byte the recovered V38 build. See [`docs/WORKING_BINARY_PROVENANCE.md`](docs/WORKING_BINARY_PROVENANCE.md) for the verified details.
 
 The recovered chain starts from the historical `Knorrbus/flappy-multiplayer` branch `downwell-miyoo-v30` and reconstructs the byte-verified V22 builder, V23-V32 deltas, and the later V34/V36/V37/V38 fixes.
 
@@ -24,7 +32,11 @@ The commercial Downwell game data is **not** part of this repository.
 - result/death-screen CPU shader performance fix
 - isolated temporary source tree for reproducible local builds
 
-See [`docs/SOURCE_PROVENANCE.md`](docs/SOURCE_PROVENANCE.md) for the recovered source history and [`docs/BUILDING.md`](docs/BUILDING.md) for build information.
+## Working V38.1-style binary
+
+Reverse inspection confirms that the later working binary adds laser-specific logic inside `builtin_collision_line`. For Downwell Laser callers it searches the complete collision beam and prefers the nearest valid hit along the line. The exact original V38.1 patch source has not yet been recovered, so this binary is not currently presented as a source-verified release binary.
+
+See [`docs/SOURCE_PROVENANCE.md`](docs/SOURCE_PROVENANCE.md), [`docs/WORKING_BINARY_PROVENANCE.md`](docs/WORKING_BINARY_PROVENANCE.md), and [`docs/BUILDING.md`](docs/BUILDING.md).
 
 ## Installation
 
@@ -41,10 +53,6 @@ docs/                   build, source and provenance documentation
 README.md                project overview
 THIRD_PARTY_NOTICES.md   third-party attribution/licensing notes
 ```
-
-## Important source note
-
-The V38 source/build chain has been recovered, but this repository does not claim that a newly generated binary is byte-for-byte identical to every previously shared test binary until its SHA256 has been compared against the tested hardware binary. V38 itself generates a SHA256 for every build for this purpose.
 
 ## Upstream
 
