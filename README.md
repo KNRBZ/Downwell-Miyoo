@@ -4,47 +4,51 @@ Unofficial community port of **Downwell** for the Miyoo Mini and Miyoo Mini Plus
 
 ## Status
 
-The port is working on Miyoo hardware. This repository is currently being prepared for a proper source release.
+The latest recovered development state is **V38**. The original V38 bootstrap was recovered from the development project and documents/reconstructs the full historical Downwell patch chain used for the ARM32 Butterscotch runner.
 
-The exact source revision and local modifications used to build the included/previously distributed `butterscotch` runner are still being reconstructed. Until that work is complete, this repository should **not** be treated as the complete corresponding source for that binary.
+The recovered chain starts from the historical `Knorrbus/flappy-multiplayer` branch `downwell-miyoo-v30` and reconstructs the byte-verified V22 builder, V23-V32 deltas, and the later V34/V36/V37/V38 fixes.
 
-## What this repository will contain
+The commercial Downwell game data is **not** part of this repository.
 
-- Miyoo / OnionOS launcher scripts
-- Port configuration
-- Build instructions
-- Source code for the modified runner once the exact build has been reconstructed
-- Required open-source license and attribution information
+## V38 highlights
 
-## What is NOT included
+- Miyoo Mini / Miyoo Mini Plus ARM32 runner
+- Downwell-specific collision fixes
+- raw enemy rendering workaround
+- D-pad single-step menu fix
+- software-renderer tint/fill optimizations
+- HUD shader-state fixes
+- background/border layering fixes
+- result/death-screen CPU shader performance fix
+- isolated temporary source tree for reproducible local builds
 
-This repository does **not** distribute the commercial Downwell game data.
-
-You must own a legitimate copy of Downwell and provide the required game files yourself. Do not upload `data.win` or other copyrighted Downwell assets to this repository.
+See [`docs/SOURCE_PROVENANCE.md`](docs/SOURCE_PROVENANCE.md) for the recovered source history and [`docs/BUILDING.md`](docs/BUILDING.md) for build information.
 
 ## Installation
 
-Installation instructions will be added together with the first public release package.
+The port expects a legally obtained Downwell installation. Proprietary game files such as `data.win`, audio files and other commercial assets are not distributed here.
 
-## Building
-
-See [`docs/BUILDING.md`](docs/BUILDING.md). The reproducible build procedure is still being documented while the exact runner source revision is reconstructed.
+The OnionOS launcher files are under [`port/`](port/).
 
 ## Project layout
 
 ```text
-port/               Miyoo / OnionOS launcher and port files
-docs/               Build and technical documentation
-README.md            Project overview
-THIRD_PARTY_NOTICES.md  Third-party attribution and licensing notes
+port/                   OnionOS launcher/configuration files
+docs/                   build, source and provenance documentation
+README.md                project overview
+THIRD_PARTY_NOTICES.md   third-party attribution/licensing notes
 ```
+
+## Important source note
+
+The V38 source/build chain has been recovered, but this repository does not claim that a newly generated binary is byte-for-byte identical to every previously shared test binary until its SHA256 has been compared against the tested hardware binary. V38 itself generates a SHA256 for every build for this purpose.
+
+## Upstream
+
+The runner is derived from the open-source **Butterscotch** project. The recovered builder identifies the historical Miyoo/Onion source line and applies the Downwell-specific changes on top of it. Butterscotch is licensed under the GNU Affero General Public License v3.0; upstream copyright and license terms remain in force.
 
 ## Disclaimer
 
 Downwell is the property of its respective copyright holders. This is an unofficial community project and is not affiliated with or endorsed by the Downwell developers or publisher.
 
-## Licensing
-
-Do not assume that every file in this repository is covered by one single license. Third-party components retain their own licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-A final repository-level licensing setup will be added once the exact modified runner source used by this port has been identified and imported.
+No Downwell proprietary game data is included.
