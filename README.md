@@ -8,6 +8,8 @@ The latest recovered development state is **V38**. The original V38 bootstrap wa
 
 The recovered chain starts from the historical `Knorrbus/flappy-multiplayer` branch `downwell-miyoo-v30` and reconstructs the byte-verified V22 builder, V23-V32 deltas, and the later V34/V36/V37/V38 fixes.
 
+The recovered 1462-line V38 bootstrap is archived losslessly under [`build/v38_parts/`](build/v38_parts/). Run [`build/RECONSTRUCT_V38.ps1`](build/RECONSTRUCT_V38.ps1) to recreate `build/BUILD_DOWNWELL_V38_BOOTSTRAP.ps1`. The reconstruction verifies both the line count and SHA256.
+
 The commercial Downwell game data is **not** part of this repository.
 
 ## V38 highlights
@@ -33,6 +35,7 @@ The OnionOS launcher files are under [`port/`](port/).
 ## Project layout
 
 ```text
+build/                  recovered V38 bootstrap source and reconstruction script
 port/                   OnionOS launcher/configuration files
 docs/                   build, source and provenance documentation
 README.md                project overview
