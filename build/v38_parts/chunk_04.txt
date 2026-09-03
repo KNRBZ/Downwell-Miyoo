@@ -1,0 +1,250 @@
+                v37FillLogged = true;
+            }
+
+            for (int v37y = 0; v37y <= yd; v37y++) {
+                int yy = y1i + v37y;
+                if (yy < v37T || yy >= v37B) {
+                    swrDrawHLineInt(renderer, x1i, yy, xd, pxcolor, pxcolor, alphaInt);
+                } else {
+                    int leftW = v37L - x1i;
+                    if (leftW > 0)
+                        swrDrawHLineInt(renderer, x1i, yy, leftW, pxcolor, pxcolor, alphaInt);
+
+                    int rightX = v37R;
+                    int rightW = (x1i + xd) - rightX;
+                    if (rightW > 0)
+                        swrDrawHLineInt(renderer, rightX, yy, rightW, pxcolor, pxcolor, alphaInt);
+                }
+            }
+            return;
+        }
+    }
+"@
+            $fillBody=$fillBody.Insert($fillInsertPos,$fillPatch)
+            $d=$d.Substring(0,$fillStart)+$fillBody+$d.Substring($fillNext)
+            Write-Host "V37: grosser schwarzer GUI-Fill Border-Fallback installiert."
+        }else{
+            Write-Host "V37 WARN: FillRectangle Stable-Statement nicht gefunden; Fill-Fallback ausgelassen."
+        }
+    }
+}
+
+
+# ==============================================================
+# C) V38 BACKGROUND + RESULT PERFORMANCE
+#
+# Hardware log:
+#   rmMain   = room 11
+#   rmResult = room 16 (only two instances, yet very slow)
+#
+# Background clipping is now deliberately limited to rmMain. That means a
+# fullscreen Results/Death UI can never be mistaken for a selectable border.
+# ==============================================================
+
+# Add one tiny helper beside the already-installed V37 GUI helpers.
+$v38Helper=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('Ly8gPT09IERvd253ZWxsIFYzOCBzYWZlIEdVSS9iYWNrZ3JvdW5kIGhlbHBlcnMgPT09CnN0YXRpYyBib29sIGRvd253ZWxsVjM4TWFpbkxhcmdlSG9zdEd1aShTV1JlbmRlcmVyKiBzd3IsIGludCB3LCBpbnQgaCwgZmxvYXQgYWxwaGEpCnsKICAgIGlmICghZG93bndlbGxWMzdJc0hvc3RHdWkoc3dyKSkgcmV0dXJuIGZhbHNlOwogICAgUnVubmVyKiBydW5uZXIgPSBzd3ItPmJhc2UucnVubmVyOwogICAgaWYgKHJ1bm5lciA9PSBOVUxMIHx8IHJ1bm5lci0+Y3VycmVudFJvb21JbmRleCAhPSAxMSkgcmV0dXJuIGZhbHNlOwogICAgaWYgKHcgPCAwKSB3ID0gLXc7CiAgICBpZiAoaCA8IDApIGggPSAtaDsKICAgIGlmIChhbHBoYSA8IDAuOTBmKSByZXR1cm4gZmFsc2U7CiAgICByZXR1cm4gdyA+PSAoKGludClzd3ItPndpZHRoICogMykgLyA0ICYmCiAgICAgICAgICAgaCA+PSAoKGludClzd3ItPmhlaWdodCAqIDMpIC8gNDsKfQovLyA9PT0gZW5kIERvd253ZWxsIFYzOCBoZWxwZXJzID09PQo='))
+$v38SpriteInternalToken='static void swrDrawSpriteInternal('
+$v38HelperPos=$d.IndexOf($v38SpriteInternalToken,[StringComparison]::Ordinal)
+if($v38HelperPos -lt 0){
+    throw "V38 swrDrawSpriteInternal fuer Helper nicht gefunden"
+}
+$d=$d.Insert($v38HelperPos,$v38Helper+"`n")
+
+# --- rmResult: bypass the expensive CPU palette shader at the source. ---
+$cpuToken='FORCE_INLINE uintpixel_t downwellApplyCpuShader('
+$cpuStart=$d.IndexOf($cpuToken,[StringComparison]::Ordinal)
+if($cpuStart -lt 0){
+    throw "V38 downwellApplyCpuShader Funktion nicht gefunden"
+}
+$cpuNext=$d.IndexOf('static void swrDrawSpriteInternal(',$cpuStart,[StringComparison]::Ordinal)
+if($cpuNext -lt 0){
+    throw "V38 downwellApplyCpuShader Funktionsende nicht gefunden"
+}
+
+$cpuBody=$d.Substring($cpuStart,$cpuNext-$cpuStart)
+$bpToken='*bypassTint = false;'
+$bpPos=$cpuBody.IndexOf($bpToken,[StringComparison]::Ordinal)
+if($bpPos -lt 0){
+    throw "V38 bypassTint Statement nicht gefunden"
+}
+
+$bpInsertPos=$bpPos+$bpToken.Length
+$resultFast=@"
+
+    // V38: rmResult is a UI/results room. Its sprites already contain their
+    // red/white/black palette. Running Downwell's CPU shader per destination
+    // pixel here caused the extreme ~1 FPS result/death screen.
+    if (renderer != NULL &&
+        renderer->runner != NULL &&
+        renderer->dataWin != NULL &&
+        renderer->dataWin->gen8.name != NULL &&
+        strcmp(renderer->dataWin->gen8.name, "Downwell_v1_0_5") == 0 &&
+        renderer->runner->currentRoomIndex == 16) {
+
+        static bool v38ResultLogged = false;
+        if (!v38ResultLogged) {
+            fprintf(stderr,
+                "V38RESULT: rmResult CPU palette shader bypass active\n");
+            v38ResultLogged = true;
+        }
+        return pixel;
+    }
+"@
+
+$cpuBody=$cpuBody.Insert($bpInsertPos,$resultFast)
+$d=$d.Substring(0,$cpuStart)+$cpuBody+$d.Substring($cpuNext)
+
+# --- Normal sprite wrapper: large opaque rmMain GUI art only in side panels. ---
+$spToken='void swrDrawSprite('
+$spStart=$d.IndexOf($spToken,[StringComparison]::Ordinal)
+$spNext=$d.IndexOf('void swrDrawSpriteRotated(',$spStart,[StringComparison]::Ordinal)
+if($spStart -lt 0 -or $spNext -lt 0){
+    throw "V38 swrDrawSprite Grenzen nicht gefunden"
+}
+$spBody=$d.Substring($spStart,$spNext-$spStart)
+
+$spTransform='swrTransformSizeIfNeeded(swr, &dw, &dh);'
+$spTransformPos=$spBody.IndexOf($spTransform,[StringComparison]::Ordinal)
+if($spTransformPos -lt 0){
+    throw "V38 swrDrawSprite Transform-Statement nicht gefunden"
+}
+$spInsertPos=$spTransformPos+$spTransform.Length
+
+$spClip=@"
+
+    if (downwellV38MainLargeHostGui(swr, swrCeiling(dw), swrCeiling(dh), alpha)) {
+        int v38L, v38T, v38R, v38B;
+        if (downwellV37GameViewport(swr, &v38L, &v38T, &v38R, &v38B)) {
+            int savePortX=swr->portX, savePortY=swr->portY;
+            int savePortW=swr->portW, savePortH=swr->portH;
+            int saveMaxX=swr->maxX, saveMaxY=swr->maxY;
+            uintpixel_t v38Tint=swrConvertPixel(tintColor);
+            int v38Alpha=swrIntAlpha(alpha);
+
+            if (v38L > 0) {
+                swr->portX=0; swr->portY=0;
+                swr->portW=v38L; swr->portH=swr->height;
+                swr->maxX=v38L; swr->maxY=swr->height;
+                swrDrawSpriteInternal(renderer,
+                    swrFloor(dx), swrFloor(dy), swrCeiling(dw), swrCeiling(dh),
+                    texture, sx, sy, sw, sh, v38Tint, v38Alpha);
+            }
+            if (v38R < swr->width) {
+                swr->portX=v38R; swr->portY=0;
+                swr->portW=swr->width-v38R; swr->portH=swr->height;
+                swr->maxX=swr->width; swr->maxY=swr->height;
+                swrDrawSpriteInternal(renderer,
+                    swrFloor(dx), swrFloor(dy), swrCeiling(dw), swrCeiling(dh),
+                    texture, sx, sy, sw, sh, v38Tint, v38Alpha);
+            }
+
+            swr->portX=savePortX; swr->portY=savePortY;
+            swr->portW=savePortW; swr->portH=savePortH;
+            swr->maxX=saveMaxX; swr->maxY=saveMaxY;
+
+            static bool v38BgLogged=false;
+            if(!v38BgLogged){
+                fprintf(stderr,
+                    "V38BG: large rmMain GUI background clipped to side panels\n");
+                v38BgLogged=true;
+            }
+            return;
+        }
+    }
+"@
+
+$spBody=$spBody.Insert($spInsertPos,$spClip)
+$d=$d.Substring(0,$spStart)+$spBody+$d.Substring($spNext)
+
+# --- Rotated sprite wrapper: same side-panel rule.
+# This covers border/background variants that use draw_sprite_ext/rotation. ---
+$rotToken='void swrDrawSpriteRotated('
+$rotStart=$d.IndexOf($rotToken,[StringComparison]::Ordinal)
+$rotNext=$d.IndexOf('void swrDrawTriangle(',$rotStart,[StringComparison]::Ordinal)
+if($rotStart -lt 0 -or $rotNext -lt 0){
+    throw "V38 swrDrawSpriteRotated Grenzen nicht gefunden"
+}
+$rotBody=$d.Substring($rotStart,$rotNext-$rotStart)
+
+$rotTransform='swrTransformSizeIfNeeded(swr, &dw, &dh);'
+$rotTransformPos=$rotBody.IndexOf($rotTransform,[StringComparison]::Ordinal)
+if($rotTransformPos -lt 0){
+    throw "V38 rotated Transform-Statement nicht gefunden"
+}
+$rotInsertPos=$rotTransformPos+$rotTransform.Length
+
+$rotClip=@"
+
+    if (downwellV38MainLargeHostGui(swr, swrCeiling(dw), swrCeiling(dh), alpha)) {
+        int v38L, v38T, v38R, v38B;
+        if (downwellV37GameViewport(swr, &v38L, &v38T, &v38R, &v38B)) {
+            int savePortX=swr->portX, savePortY=swr->portY;
+            int savePortW=swr->portW, savePortH=swr->portH;
+            int saveMaxX=swr->maxX, saveMaxY=swr->maxY;
+            uintpixel_t v38Tint=swrConvertPixel(tintColor);
+            int v38Alpha=swrIntAlpha(alpha);
+
+            if (v38L > 0) {
+                swr->portX=0; swr->portY=0;
+                swr->portW=v38L; swr->portH=swr->height;
+                swr->maxX=v38L; swr->maxY=swr->height;
+                swrDrawSpriteRotatedInternal(renderer,
+                    swrFloor(dx), swrFloor(dy), swrCeiling(dw), swrCeiling(dh),
+                    texture, sx, sy, sw, sh, v38Tint, v38Alpha,
+                    angleDeg, pivotX, pivotY);
+            }
+            if (v38R < swr->width) {
+                swr->portX=v38R; swr->portY=0;
+                swr->portW=swr->width-v38R; swr->portH=swr->height;
+                swr->maxX=swr->width; swr->maxY=swr->height;
+                swrDrawSpriteRotatedInternal(renderer,
+                    swrFloor(dx), swrFloor(dy), swrCeiling(dw), swrCeiling(dh),
+                    texture, sx, sy, sw, sh, v38Tint, v38Alpha,
+                    angleDeg, pivotX, pivotY);
+            }
+
+            swr->portX=savePortX; swr->portY=savePortY;
+            swr->portW=savePortW; swr->portH=savePortH;
+            swr->maxX=saveMaxX; swr->maxY=saveMaxY;
+
+            static bool v38BgRotLogged=false;
+            if(!v38BgRotLogged){
+                fprintf(stderr,
+                    "V38BGROT: rotated rmMain GUI background clipped to side panels\n");
+                v38BgRotLogged=true;
+            }
+            return;
+        }
+    }
+"@
+
+$rotBody=$rotBody.Insert($rotInsertPos,$rotClip)
+$d=$d.Substring(0,$rotStart)+$rotBody+$d.Substring($rotNext)
+
+[IO.File]::WriteAllText($swDrawing.FullName,$d)
+
+# ==============================================================
+# Verification
+# Critical: duplicate 4:3 HUD guard must exist.
+# Border helpers are also verified at source level. Optional loop/fill
+# installation never makes the historical V23-V36 chain brittle.
+# ==============================================================
+$vc=Get-Content -Raw $vm.FullName
+$dc=Get-Content -Raw $swDrawing.FullName
+
+$vmCoreCheck=Get-Content -Raw $vmSource.FullName
+if(-not $vmCoreCheck.Contains("V38HUD: HUD helper starts with shader reset")){
+    throw "V38 HUD Shader-Reset fehlt"
+}
+if(-not $vc.Contains("V38SHADER: suppressed shader_set")){
+    throw "V38 shader_set Guard fehlt"
+}
+if(-not $dc.Contains("downwellV37LargeBlackCenterSprite")){
+    throw "V37 Border Sprite Helper fehlt"
+}
+if(-not $dc.Contains("downwellV37GameViewport")){
+    throw "V37 Game-Viewport Helper fehlt"
+}
+
+if(-not $dc.Contains("V38RESULT: rmResult CPU palette shader bypass active")){
+    throw "V38 Result CPU-Shader-Bypass fehlt"
