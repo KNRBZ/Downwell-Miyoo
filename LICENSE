@@ -1,0 +1,15 @@
+Downwell-Miyoo runner source licensing
+======================================
+
+The Butterscotch-derived runner and modifications to that covered work are distributed under the GNU Affero General Public License, version 3 (AGPL-3.0).
+
+SPDX-License-Identifier: AGPL-3.0-only
+
+The canonical license text is published by the Free Software Foundation at:
+https://www.gnu.org/licenses/agpl-3.0.txt
+
+The upstream Butterscotch source used by the recovered build chain also contains the GNU AGPL v3 license text.
+
+This license does NOT apply to Downwell itself or to Downwell's proprietary game data, artwork, audio, trademarks, or other commercial assets. Those are not included in this repository.
+
+Third-party components retain their respective licenses. See THIRD_PARTY_NOTICES.md.
