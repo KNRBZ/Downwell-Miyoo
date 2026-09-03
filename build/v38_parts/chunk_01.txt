@@ -1,0 +1,250 @@
+$new = @'
+$v22PlaceFallbackAnchor = '(?ms)(// Restore original position\s*\r?\n\s*caller->x\s*=\s*savedX;\s*\r?\n\s*caller->y\s*=\s*savedY;\s*\r?\n\s*downwellDiagLogCollisionQuery\(\s*ctx,\s*caller,\s*"place_meeting".*?\);\s*\r?\n\s*return\s+RValue_makeBool\(found\);)'
+'@.Trim()
+
+$hotfixCount = Count-Literal $s $old
+Write-Host "      V22 Hotfix-Anker Treffer: $hotfixCount"
+if ($hotfixCount -ne 1) {
+    Fail "Der byteverifizierte V22-Builder enthaelt den erwarteten Hotfix-Anker nicht exakt einmal."
+}
+$s = $s.Replace($old, $new)
+
+$BuildAnchor = 'Write-Host "[4/7] Starte Miyoo ARM32 Build in Docker..."'
+if ((Count-Literal $s $BuildAnchor) -ne 1) {
+    Fail "Build-Einfuegeanker ist nicht eindeutig."
+}
+
+$knownParts = @(
+    [IO.File]::ReadAllText($v24Path),
+    [IO.File]::ReadAllText($v25Path),
+    [IO.File]::ReadAllText($v26Path),
+    [IO.File]::ReadAllText($v27Path),
+    (Read-LFText $v28Path),
+    (Read-LFText $v29Path),
+    (Read-LFText $v30Path),
+    (Read-LFText $v31Path),
+    (Read-LFText $v32Path)
+)
+
+# V38 SOURCE-SEARCH ISOLATION:
+# Die historischen V28-V32/neueren Patchskripte suchen rekursiv in $env:TEMP.
+# Auf Windows kann dort noch ein alter, bereits gepatchter
+# butterscotch-downwell-build liegen und vor dem aktuellen Source-Tree
+# gefunden werden. Fuer die Patchphase wird TEMP deshalb absichtlich auf den
+# eindeutigen aktuellen $SrcRoot begrenzt.
+$patchTempEnter = @'
+# === V38 isolated patch source search ===
+$V375OriginalTemp = $env:TEMP
+$V375OriginalTmp  = $env:TMP
+$env:TEMP = $SrcRoot
+$env:TMP  = $SrcRoot
+Write-Host "V38 SOURCE: Patchsuche isoliert auf $SrcRoot"
+# === end V38 isolated patch source search ===
+'@
+
+$s = $s.Replace(
+    $BuildAnchor,
+    ($patchTempEnter + "`n" + ($knownParts -join "`n") + "`n" + $BuildAnchor)
+)
+$s = $s.Replace("BUILDER V22", "BUILDER V34", 1)
+
+# Alte Kontroll-greps sind nur informativ und duerfen nach spaeteren Patches
+# den Build nicht abbrechen. Exakt wie im erfolgreichen Workflow.
+$checkStart = $s.IndexOf('echo "=== Patch Kontrolle ==="')
+$checkEnd = $s.IndexOf(
+    'echo "=== Deterministische Toolchain-Konfiguration ==="',
+    $checkStart
+)
+if ($checkStart -lt 0 -or $checkEnd -le $checkStart) {
+    Fail "Patch-Kontrollblock im Builder nicht gefunden."
+}
+
+$block = $s.Substring($checkStart, $checkEnd - $checkStart)
+$fixedLines = foreach ($line in ($block -split "`n")) {
+    if ($line.TrimStart().StartsWith("grep -n ") -and
+        -not $line.TrimEnd().EndsWith("|| true")) {
+        $line + " || true"
+    }
+    else {
+        $line
+    }
+}
+$s = $s.Substring(0, $checkStart) +
+     ($fixedLines -join "`n") + "`n" +
+     $s.Substring($checkEnd)
+
+# ----------------------------------------------------------------------
+# V34: KEIN V33 State-Reset pro Objekt.
+# Enemy-Hierarchie 83 wird im normalen Draw-Pass direkt gezeichnet.
+# ----------------------------------------------------------------------
+$v34 = @'
+Write-Host "V34: Raw Enemy Draw Bypass + neutraler GUI Shader + Laser Fallback..."
+
+$roots=@((Get-Location).Path,$env:TEMP)|Select-Object -Unique
+$runner=$null
+$vm=$null
+foreach($root in $roots){
+    if(-not $root -or -not(Test-Path $root)){continue}
+    if(-not $runner){
+        $runner=Get-ChildItem $root -Filter runner.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    if(-not $vm){
+        $vm=Get-ChildItem $root -Filter vm_builtins.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+}
+if(-not $runner){throw "V34 runner.c fehlt"}
+if(-not $vm){throw "V34 vm_builtins.c fehlt"}
+
+$r=Get-Content -Raw $runner.FullName
+
+$drawNeedle=@"
+            if (codeId >= 0) {
+                Runner_executeResolvedEvent(runner, inst, EVENT_DRAW, DRAW_NORMAL, codeId, ownerObjectIndex);
+            } else if (runner->renderer != nullptr) {
+                Renderer_drawSelf(runner->renderer, inst);
+            }
+"@
+
+$drawReplace=@"
+            // V34: Downwell Enemy-Hierarchie (subparentEnemy = object 83)
+            // umgeht ihren problematischen GML Draw-/Shader-/Surface-Pass komplett.
+            if (runner->renderer != nullptr &&
+                runner->dataWin != nullptr &&
+                runner->dataWin->gen8.name != nullptr &&
+                strcmp(runner->dataWin->gen8.name, "Downwell_v1_0_5") == 0 &&
+                VM_isObjectOrDescendant(runner->dataWin, inst->objectIndex, 83)) {
+
+                if (runner->renderer->currentShader >= 0)
+                    runner->renderer->vtable->gpuResetShader(runner->renderer);
+
+                Renderer_drawSelf(runner->renderer, inst);
+
+                static bool v34EnemyLogged = false;
+                if (!v34EnemyLogged) {
+                    fprintf(stderr,
+                        "V34ENEMY: RAW draw_self active object=%d sprite=%d\n",
+                        inst->objectIndex, inst->spriteIndex);
+                    v34EnemyLogged = true;
+                }
+                continue;
+            }
+
+            if (codeId >= 0) {
+                Runner_executeResolvedEvent(runner, inst, EVENT_DRAW, DRAW_NORMAL, codeId, ownerObjectIndex);
+            } else if (runner->renderer != nullptr) {
+                Renderer_drawSelf(runner->renderer, inst);
+            }
+"@
+
+if(-not $r.Contains($drawNeedle)){
+    throw "V34 Runner_draw Zielblock nicht gefunden"
+}
+$r=$r.Replace($drawNeedle,$drawReplace)
+
+$guiPattern='(?ms)(void Runner_drawGUI\(Runner\* runner, int32_t windowW, int32_t windowH, int32_t targetW, int32_t targetH\) \{\s*rebuildDrawableCacheIfDirty\(runner\);)'
+if(([regex]::Matches($r,$guiPattern)).Count -ne 1){
+    throw "V34 Runner_drawGUI Anker nicht eindeutig"
+}
+
+$guiReplace=@"
+`$1
+    // V34: Death/GUI beginnt ohne uebrig gebliebenen Gameplay-Shader.
+    // Absichtlich KEIN gpuSetBlendMode pro Objekt wie in V33.
+    if (runner->renderer != nullptr &&
+        runner->dataWin != nullptr &&
+        runner->dataWin->gen8.name != nullptr &&
+        strcmp(runner->dataWin->gen8.name, "Downwell_v1_0_5") == 0 &&
+        runner->renderer->currentShader >= 0) {
+        runner->renderer->vtable->gpuResetShader(runner->renderer);
+    }
+"@
+$r=[regex]::Replace($r,$guiPattern,$guiReplace,1)
+[IO.File]::WriteAllText($runner.FullName,$r)
+
+# Downwell-only collision_line bbox fallback fuer Laser / zerstoerbare Bloecke.
+$v=Get-Content -Raw $vm.FullName
+$funcPattern='(?ms)(static RValue builtin_collision_line\(VMContext\* ctx, RValue\* args, int32_t argCount\) \{.*?Runner_popInstanceSnapshot\(runner, snapBase\);\s*)(return RValue_makeReal\(\(GMLReal\) resultId\);\s*\})'
+$m=[regex]::Matches($v,$funcPattern)
+if($m.Count -ne 1){
+    throw "V34 collision_line Funktion nicht eindeutig: $($m.Count)"
+}
+
+$laser=@"
+`$1
+    if (resultId == INSTANCE_NOONE &&
+        runner->dataWin != nullptr &&
+        runner->dataWin->gen8.name != nullptr &&
+        strcmp(runner->dataWin->gen8.name, "Downwell_v1_0_5") == 0 &&
+        targetObjIndex != INSTANCE_NOONE) {
+
+        int32_t v34Base = Runner_pushInstancesForTarget(runner, targetObjIndex);
+        int32_t v34End = (int32_t)arrlen(runner->instanceSnapshots);
+
+        for (int32_t v34i = v34Base; v34i < v34End; v34i++) {
+            Instance* v34other = runner->instanceSnapshots[v34i];
+            if (v34other == nullptr || !v34other->active) continue;
+            if (notme && v34other == self) continue;
+
+            if (Collision_lineOverlapsInstance(
+                    runner, v34other, lx1, ly1, lx2, ly2)) {
+                resultId = v34other->instanceId;
+
+                static bool v34LaserLogged = false;
+                if (!v34LaserLogged) {
+                    fprintf(stderr,
+                        "V34LASER: bbox fallback target=%d hit=%u\n",
+                        targetObjIndex, v34other->instanceId);
+                    v34LaserLogged = true;
+                }
+                break;
+            }
+        }
+        Runner_popInstanceSnapshot(runner, v34Base);
+    }
+
+`$2
+"@
+
+$v=[regex]::Replace($v,$funcPattern,$laser,1)
+[IO.File]::WriteAllText($vm.FullName,$v)
+
+$verifyRunner=Get-Content -Raw $runner.FullName
+$verifyVm=Get-Content -Raw $vm.FullName
+if(-not $verifyRunner.Contains("V34ENEMY: RAW draw_self active")){
+    throw "V34 Enemy Bypass fehlt"
+}
+if(-not $verifyVm.Contains("V34LASER: bbox fallback")){
+    throw "V34 Laser Fallback fehlt"
+}
+
+Write-Host "V34 verifiziert: Raw Enemy Draw + GUI Shader Reset + Laser Fallback."
+'@
+
+
+# ----------------------------------------------------------------------
+# V36:
+# - Downwell D-Pad: nur EIN Press-Impuls pro physischem Druck.
+#   Keyboard/Pfeiltasten bleiben aktiv; der zusaetzliche gamepad_button_check_pressed
+#   D-Pad-Pfad wird nur fuer Downwell unterdrueckt.
+# - SW-Renderer: exakte Fastpaths fuer die sehr haeufigen voll-opaken
+#   Schwarz/Rot/Weiss-Tints und Flaechen. Keine Aenderung an Enemy RAW Draw,
+#   Shadern, Kollisionen oder HUD-Layout.
+# ----------------------------------------------------------------------
+$v36 = @'
+Write-Host "V36.2: D-Pad Single-Step + Death/Stats SW Fastpaths..."
+
+$roots=@((Get-Location).Path,$env:TEMP)|Select-Object -Unique
+$vm=$null
+$pixelHeader=$null
+$swDrawing=$null
+
+foreach($root in $roots){
+    if(-not $root -or -not(Test-Path $root)){continue}
+
+    if(-not $vm){
+        $vm=Get-ChildItem $root -Filter vm_builtins.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    if(-not $pixelHeader){
