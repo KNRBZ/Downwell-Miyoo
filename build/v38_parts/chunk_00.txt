@@ -1,0 +1,250 @@
+param(
+    [switch]$CoreStage
+)
+
+$ErrorActionPreference = "Stop"
+
+function Fail([string]$Message) {
+    Write-Host ""
+    Write-Host "FEHLER: $Message" -ForegroundColor Red
+    exit 1
+}
+
+# ----------------------------------------------------------------------
+# BOOTSTRAP: Die historischen Builder wurden erfolgreich mit PowerShell 7
+# ausgefuehrt. Windows PowerShell 5.1 wird NICHT mehr fuer die Patch-Kette
+# benutzt. Falls pwsh fehlt, wird die offizielle portable Win-x64-Version
+# ohne Installation nach %TEMP% geladen und dieses Skript neu gestartet.
+# ----------------------------------------------------------------------
+if (-not $CoreStage) {
+    if ($PSVersionTable.PSEdition -eq "Core" -and $PSVersionTable.PSVersion.Major -ge 7) {
+        & $PSCommandPath -CoreStage
+        exit $LASTEXITCODE
+    }
+
+    Write-Host "====================================================="
+    Write-Host " DOWNWELL MIYOO V38 - BOOTSTRAP"
+    Write-Host "====================================================="
+    Write-Host "[0/7] PowerShell 7 wird portabel vorbereitet..."
+
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $headers = @{ "User-Agent" = "Downwell-Miyoo-V34-Builder" }
+        $release = Invoke-RestMethod `
+            -Headers $headers `
+            -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/latest"
+
+        $asset = $release.assets |
+            Where-Object { $_.name -match '^PowerShell-[0-9.]+-win-x64\.zip$' } |
+            Select-Object -First 1
+
+        if (-not $asset) {
+            Fail "Offizielles PowerShell-7-Win-x64-ZIP wurde nicht gefunden."
+        }
+
+        $PwshRoot = Join-Path $env:TEMP "downwell-pwsh7-portable"
+        $PwshZip  = Join-Path $env:TEMP $asset.name
+        $PwshExe  = Join-Path $PwshRoot "pwsh.exe"
+
+        if (-not (Test-Path $PwshExe)) {
+            if (Test-Path $PwshRoot) { Remove-Item -Recurse -Force $PwshRoot }
+            New-Item -ItemType Directory -Path $PwshRoot | Out-Null
+
+            Write-Host "      Lade $($asset.name)..."
+            Invoke-WebRequest -Headers $headers -Uri $asset.browser_download_url -OutFile $PwshZip
+            Expand-Archive -Path $PwshZip -DestinationPath $PwshRoot -Force
+        }
+
+        if (-not (Test-Path $PwshExe)) {
+            Fail "Portable pwsh.exe wurde nach dem Entpacken nicht gefunden."
+        }
+
+        Write-Host "      Starte Builder jetzt unter PowerShell 7..."
+        & $PwshExe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -CoreStage
+        exit $LASTEXITCODE
+    }
+    catch {
+        Fail ("PowerShell-7-Bootstrap fehlgeschlagen: " + $_.Exception.Message)
+    }
+}
+
+if ($PSVersionTable.PSEdition -ne "Core" -or $PSVersionTable.PSVersion.Major -lt 7) {
+    Fail "V34.4 muss intern unter PowerShell 7 laufen."
+}
+
+$PwshExe = (Get-Process -Id $PID).Path
+
+Write-Host ""
+Write-Host "====================================================="
+Write-Host " DOWNWELL MIYOO V38 - LOCAL DOCKER BUILD"
+Write-Host " PowerShell $($PSVersionTable.PSVersion)"
+Write-Host "====================================================="
+Write-Host ""
+
+try { docker version | Out-Null } catch { Fail "Docker Desktop laeuft nicht oder docker ist nicht im PATH." }
+try { git --version | Out-Null } catch { Fail "Git for Windows wurde nicht gefunden." }
+
+$Root = Join-Path $env:TEMP "downwell-v38-local"
+if (Test-Path $Root) { Remove-Item -Recurse -Force $Root }
+New-Item -ItemType Directory -Path $Root | Out-Null
+
+function Decode-GzipBase64ToFile([string]$RawBase64, [string]$Destination) {
+    $clean = [regex]::Replace($RawBase64, '\s', '')
+    $compressed = [Convert]::FromBase64String($clean)
+
+    $input = [IO.MemoryStream]::new($compressed)
+    $gzip = [IO.Compression.GzipStream]::new(
+        $input,
+        [IO.Compression.CompressionMode]::Decompress
+    )
+    $output = [IO.File]::Open(
+        $Destination,
+        [IO.FileMode]::Create,
+        [IO.FileAccess]::Write,
+        [IO.FileShare]::None
+    )
+
+    try {
+        $gzip.CopyTo($output)
+    }
+    finally {
+        $output.Dispose()
+        $gzip.Dispose()
+        $input.Dispose()
+    }
+}
+
+function Get-JoinedText([string[]]$Files) {
+    $sb = [Text.StringBuilder]::new()
+    foreach ($f in $Files) {
+        [void]$sb.Append([IO.File]::ReadAllText($f))
+    }
+    return $sb.ToString()
+}
+
+function Count-Literal([string]$Text, [string]$Needle) {
+    if ([string]::IsNullOrEmpty($Needle)) { return 0 }
+    $count = 0
+    $pos = 0
+    while ($true) {
+        $i = $Text.IndexOf($Needle, $pos, [StringComparison]::Ordinal)
+        if ($i -lt 0) { break }
+        $count++
+        $pos = $i + $Needle.Length
+    }
+    return $count
+}
+
+function Read-LFText([string]$Path) {
+    # Windows Git/checkouts may contain CRLF. The historical patch scripts were
+    # authored/tested on Linux and use exact multi-line string anchors.
+    return ([IO.File]::ReadAllText($Path) -replace "`r`n", "`n" -replace "`r", "`n")
+}
+
+Write-Host "[1/7] Klone bekannten Downwell-Portstand..."
+git -c core.autocrlf=false -c core.eol=lf clone --depth 1 --branch downwell-miyoo-v30 `
+    https://github.com/Knorrbus/flappy-multiplayer.git `
+    (Join-Path $Root "repo")
+
+if ($LASTEXITCODE -ne 0) { Fail "Git-Clone fehlgeschlagen." }
+
+$Repo = Join-Path $Root "repo"
+$Downwell = Join-Path $Repo "downwell"
+$Builder = Join-Path $Downwell "BUILD_FIXED_DOWNWELL_V34.ps1"
+
+Write-Host "[2/7] Rekonstruiere EXAKT den verifizierten V22-Builder..."
+
+$v22Files = 0..7 | ForEach-Object {
+    Join-Path $Downwell ("v22c0{0}.b64" -f $_)
+}
+Decode-GzipBase64ToFile (Get-JoinedText $v22Files) $Builder
+
+$expectedV22 = "38321811b03ea0eed19872775368db03d43931b7e19d9173f558978c1697d7cc"
+$actualV22 = (Get-FileHash $Builder -Algorithm SHA256).Hash.ToLowerInvariant()
+
+Write-Host "      V22 SHA256: $actualV22"
+if ($actualV22 -ne $expectedV22) {
+    Fail "V22 Builder stimmt NICHT mit dem bekannten erfolgreichen Build ueberein."
+}
+Write-Host "      OK: V22-Builder ist bytegenau der verifizierte Stand." -ForegroundColor Green
+
+Write-Host "[3/7] Rekonstruiere bekannte V23-V32 Deltas..."
+
+$v24Files = 0..3 | ForEach-Object {
+    Join-Path $Downwell ("v24f0{0}.b64" -f $_)
+}
+$v24b64 = Get-JoinedText $v24Files
+$v24b64HashBytes = [Text.Encoding]::UTF8.GetBytes([regex]::Replace($v24b64, '\s', '') + "`n")
+# Der wichtige Test ist der entpackte Delta-Hash:
+$v24Path = Join-Path $Root "v24delta.ps1"
+Decode-GzipBase64ToFile $v24b64 $v24Path
+$actualV24 = (Get-FileHash $v24Path -Algorithm SHA256).Hash.ToLowerInvariant()
+$expectedV24 = "da7cd10defa61017f57b3c7df98cc0d8054d51b4501d6d4aaee885da9b370799"
+if ($actualV24 -ne $expectedV24) {
+    Fail "V23/V24 Delta stimmt nicht mit dem bekannten erfolgreichen Stand ueberein. SHA=$actualV24"
+}
+
+$v25Files = 0..3 | ForEach-Object {
+    Join-Path $Downwell ("v25f0{0}.b64" -f $_)
+}
+$v25Path = Join-Path $Root "v25delta.ps1"
+Decode-GzipBase64ToFile (Get-JoinedText $v25Files) $v25Path
+
+$v26Workflow = Read-LFText (Join-Path $Repo ".github\workflows\downwell-v26.yml")
+$v26Match = [regex]::Match(
+    $v26Workflow,
+    "cat > /tmp/v26delta\.b64 <<'V26PAYLOAD'\s*([A-Za-z0-9+/=]+)\s*V26PAYLOAD"
+)
+if (-not $v26Match.Success) { Fail "V26 Payload nicht gefunden." }
+
+$v26Path = Join-Path $Root "v26delta.ps1"
+Decode-GzipBase64ToFile $v26Match.Groups[1].Value $v26Path
+$v26Text = [IO.File]::ReadAllText($v26Path)
+$v26Text = $v26Text.Replace(
+    "e.key.keysym.scancode == 74",
+    "key->scancode == 74"
+)
+[IO.File]::WriteAllText($v26Path, $v26Text)
+
+$v27Path = Join-Path $Root "v27delta.ps1"
+Decode-GzipBase64ToFile `
+    ([IO.File]::ReadAllText((Join-Path $Downwell "v27delta.b64"))) `
+    $v27Path
+
+$v28Path = Join-Path $Downwell "v28fix.ps1"
+$v29Path = Join-Path $Downwell "v29fix.ps1"
+$v30Path = Join-Path $Downwell "v30fix.ps1"
+$v31Path = Join-Path $Downwell "v31fix.ps1"
+$v32Path = Join-Path $Downwell "v32fix.ps1"
+
+# ----------------------------------------------------------------------
+# Exakter Hotfix aus dem erfolgreichen V24/V32 GitHub Workflow.
+# Da der V22 Builder oben bereits bytegenau verifiziert wurde, MUSS old=1 sein.
+# ----------------------------------------------------------------------
+$s = [IO.File]::ReadAllText($Builder)
+
+# ----------------------------------------------------------------------
+# V38 BUILD-ISOLATION:
+# Der historische Builder verwendet sonst immer
+# %TEMP%\butterscotch-downwell-build. Nach einem abgebrochenen Docker-Lauf
+# kann Windows diesen Ordner noch sperren. Jeder Lauf bekommt deshalb einen
+# eigenen Source-Root. Alte Builds muessen nicht geloescht werden.
+# ----------------------------------------------------------------------
+$uniqueSrcLeaf = "butterscotch-downwell-build-v38-" + [Guid]::NewGuid().ToString("N")
+$srcRootPattern = '(?m)^\s*\$SrcRoot\s*=\s*Join-Path\s+\$env:TEMP\s+["'']butterscotch-downwell-build["'']\s*$'
+$srcRootMatches = [regex]::Matches($s, $srcRootPattern)
+
+if ($srcRootMatches.Count -ne 1) {
+    Fail "V38 konnte die historische feste SrcRoot-Zeile nicht eindeutig finden: $($srcRootMatches.Count)"
+}
+
+$srcRootReplacement = '$SrcRoot = Join-Path $env:TEMP "' + $uniqueSrcLeaf + '"'
+$s = [regex]::Replace($s, $srcRootPattern, $srcRootReplacement, 1)
+
+Write-Host "      V38 isolierter Source-Root: $env:TEMP\$uniqueSrcLeaf"
+
+
+$old = @'
+$v22PlaceFallbackAnchor = '(?ms)(// Restore original position\s*\r?\n\s*caller->x\s*=\s*savedX;\s*\r?\n\s*caller->y\s*=\s*savedY;)'
+'@.Trim()
+
