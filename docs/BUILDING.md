@@ -1,34 +1,73 @@
-# Building Downwell-Miyoo
+# Building Downwell-Miyoo V38
 
-## Current status
+## Requirements
 
-The exact Butterscotch source revision and local modifications used to build the working Miyoo binary are still being reconstructed.
+The recovered V38 bootstrap was designed for Windows and uses:
 
-Because of that, this document is currently a placeholder for the reproducible build process rather than a claim that the repository can already reproduce the working binary byte-for-byte.
+- Git for Windows
+- PowerShell 7 (the bootstrap can prepare a portable PowerShell 7 when needed)
+- Docker Desktop
+- `aemiii91/miyoomini-toolchain:latest`
 
-## Target
+## Recovered build chain
 
-- Miyoo Mini / Miyoo Mini Plus
-- OnionOS
-- ARM 32-bit userspace
-- SDL 1.2 based runner setup
+V38 clones the historical project state:
 
-## Planned build documentation
+```text
+repository: Knorrbus/flappy-multiplayer
+branch:     downwell-miyoo-v30
+commit:     69e16f61bbab94412d9ba653ebe5faf03214c72d
+```
 
-Once the matching source revision has been identified, this document will contain:
+It then reconstructs the known source/build chain rather than guessing at a modern Butterscotch revision:
 
-1. Required toolchain / Docker image
-2. Exact upstream source revision
-3. Downwell-specific patches
-4. Build commands
-5. Expected output files
-6. Installation layout on the SD card
-7. Verification steps on Miyoo hardware
+1. reconstruct byte-verified V22 builder
+2. verify V22 builder SHA256
+3. reconstruct V23-V32 deltas
+4. apply the known V22/V24 compatibility hotfix
+5. apply V34 enemy/GUI/collision changes
+6. apply V36 D-pad and software-renderer fast paths
+7. apply V37/V38 HUD, border/background and result-screen changes
+8. build the ARM32 runner with the Miyoo Docker toolchain
+9. output `butterscotch`, `build.log` and `SHA256.txt`
 
-## Game data
+## Integrity checks in the recovered bootstrap
 
-The build process must not bundle commercial Downwell game assets. A legitimate user-supplied copy of the required game data will be needed at runtime.
+The V22 builder is required to match:
 
-## Reproducibility note
+```text
+38321811b03ea0eed19872775368db03d43931b7e19d9173f558978c1697d7cc
+```
 
-Until the exact source and patches for the currently working `butterscotch` binary have been recovered, do not publish that binary as though this repository already contains its complete corresponding source.
+The recovered V23/V24 delta is required to match:
+
+```text
+da7cd10defa61017f57b3c7df98cc0d8054d51b4501d6d4aaee885da9b370799
+```
+
+The V38 bootstrap also checks for source markers from the important Downwell patches before compiling.
+
+## Output
+
+A successful historical V38 run creates a `Downwell_V38_Output` directory containing:
+
+```text
+butterscotch
+build.log
+SHA256.txt
+README.txt
+```
+
+The build does not need proprietary Downwell data to compile the runner. The historical builder creates an empty `data.win` placeholder during packaging.
+
+## Runtime game data
+
+Do not commit or redistribute Downwell's commercial assets. Users must supply their own legally obtained game files.
+
+## Binary verification
+
+Before calling a newly rebuilt runner identical to a previously tested hardware binary, compare SHA256 values. V38 automatically writes the SHA256 of its generated `butterscotch` to `SHA256.txt`.
+
+## Source publication
+
+The runner is derived from Butterscotch and remains subject to its GNU AGPL v3 licensing terms. When distributing a runner binary, make the corresponding source/build material available and retain upstream notices.
