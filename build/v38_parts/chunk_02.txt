@@ -1,0 +1,250 @@
+        $pixelHeader=Get-ChildItem $root -Filter sw_pixel_calc.h -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    if(-not $swDrawing){
+        $swDrawing=Get-ChildItem $root -Filter sw_drawing.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+}
+
+if(-not $vm){throw "V36 vm_builtins.c fehlt"}
+if(-not $pixelHeader){throw "V36 sw_pixel_calc.h fehlt"}
+if(-not $swDrawing){throw "V36 sw_drawing.c fehlt"}
+
+Write-Host "V36.2 targets:"
+Write-Host "  VM:     $($vm.FullName)"
+Write-Host "  PIXEL:  $($pixelHeader.FullName)"
+Write-Host "  DRAW:   $($swDrawing.FullName)"
+
+# ==============================================================
+# 1) D-PAD DOUBLE-STEP
+#
+# Der Miyoo-DPad-Pfad existiert bereits als Keyboard-Pfeiltaste UND als
+# GameMaker-Gamepad-Fallback. Downwell fragt in Menues beide Eingabearten ab.
+# Wir lassen Keyboard unangetastet und unterdruecken NUR den zusaetzlichen
+# "pressed"-Impuls fuer gp_pad* in dieser Downwell-Binary.
+# ==============================================================
+
+$v=Get-Content -Raw $vm.FullName
+
+$funcToken='static RValue builtin_gamepad_button_check_pressed('
+$funcStart=$v.IndexOf($funcToken,[StringComparison]::Ordinal)
+if($funcStart -lt 0){
+    throw "V36.1 gamepad_button_check_pressed Funktion nicht gefunden"
+}
+
+# Begrenze die Suche auf genau diese Funktion, unabhaengig von Whitespace,
+# MAYBE_UNUSED oder anderen vorherigen Signatur-/Formatierungs-Patches.
+$nextFunc=$v.IndexOf("`nstatic RValue ",$funcStart + $funcToken.Length,[StringComparison]::Ordinal)
+if($nextFunc -lt 0){
+    $nextFunc=$v.Length
+}
+
+$buttonToken='int32_t button = RValue_toInt32(args[1]);'
+$buttonPos=$v.IndexOf($buttonToken,$funcStart,$nextFunc-$funcStart,[StringComparison]::Ordinal)
+if($buttonPos -lt 0){
+    throw "V36.1 button-Zeile innerhalb gamepad_button_check_pressed nicht gefunden"
+}
+
+$insertPos=$buttonPos + $buttonToken.Length
+$dpadInsert=@"
+
+    // V36.1 Downwell: SDL-DPad arrives both as arrow-key input and as our
+    // keyboard->GameMaker gamepad fallback. Menus that accept both paths
+    // therefore advanced twice. Keep the real keyboard path and suppress
+    // only the duplicate gp_pad pressed edge.
+    if (runner->dataWin != nullptr &&
+        runner->dataWin->gen8.name != nullptr &&
+        strcmp(runner->dataWin->gen8.name, "Downwell_v1_0_5") == 0 &&
+        ((button >= 0 && button <= 3) ||
+         (button >= GP_PADU && button <= GP_PADR))) {
+
+        static bool v361DpadLogged = false;
+        if (!v361DpadLogged) {
+            fprintf(stderr,
+                "V36DPAD: duplicate gamepad dpad pressed path suppressed; keyboard arrows remain active\n");
+            v361DpadLogged = true;
+        }
+        return RValue_makeBool(false);
+    }
+"@
+
+$v=$v.Insert($insertPos,$dpadInsert)
+[IO.File]::WriteAllText($vm.FullName,$v)
+
+# ==============================================================
+# 2) TINT FASTPATH
+#
+# Downwell zeichnet Results/Death/Style-Texte stark mit Schwarz/Rot/Weiss.
+# Der alte SW-Tint macht pro Zielpixel drei Integer-Divisionen.
+# Fuer reine 0/255-Komponenten ist das Ergebnis exakt nur "Kanal behalten
+# oder auf 0 setzen". Das ist pixelidentisch, aber deutlich billiger.
+# ==============================================================
+
+$px=Get-Content -Raw $pixelHeader.FullName
+
+# V36.2: KEIN mehrzeiliger Exact-Match mehr.
+# tint() wird ueber Funktionsgrenzen gefunden; innerhalb davon suchen wir nur
+# das stabile Einzelstatement "y.l = tintColor;".
+$tintFuncToken='FORCE_INLINE uintpixel_t tint('
+$tintStart=$px.IndexOf($tintFuncToken,[StringComparison]::Ordinal)
+if($tintStart -lt 0){
+    throw "V36.2 tint() Funktion nicht gefunden"
+}
+
+$tintNext=$px.IndexOf("FORCE_INLINE void alphaBlend(",$tintStart,[StringComparison]::Ordinal)
+if($tintNext -lt 0){
+    throw "V36.2 tint() Funktionsende nicht gefunden"
+}
+
+$tintStmt='y.l = tintColor;'
+$tintStmtPos=$px.IndexOf($tintStmt,$tintStart,$tintNext-$tintStart,[StringComparison]::Ordinal)
+if($tintStmtPos -lt 0){
+    throw "V36.2 tint() stabiles Statement y.l=tintColor nicht gefunden"
+}
+
+$tintInsertPos=$tintStmtPos + $tintStmt.Length
+$tintFast=@"
+
+
+    // V36.2: exact fast path for binary RGB tints.
+    // Schwarz/Rot/Weiss brauchen keine drei Integer-Divisionen pro Pixel.
+    if ((y.p.r == 0 || y.p.r == 255) &&
+        (y.p.g == 0 || y.p.g == 255) &&
+        (y.p.b == 0 || y.p.b == 255)) {
+        if (y.p.r == 0) x.p.r = 0;
+        if (y.p.g == 0) x.p.g = 0;
+        if (y.p.b == 0) x.p.b = 0;
+        return x.l;
+    }
+"@
+
+$px=$px.Insert($tintInsertPos,$tintFast)
+[IO.File]::WriteAllText($pixelHeader.FullName,$px)
+
+# ==============================================================
+# 3) OPAQUE HORIZONTAL FILL FASTPATH
+#
+# Results/Death/menus use many opaque bars/rectangles. alphaBlend already
+# produces a direct overwrite for normal/full-alpha, but doing the test
+# once per scanline is cheaper than once per pixel.
+# ==============================================================
+
+$d=Get-Content -Raw $swDrawing.FullName
+
+# V36.2: swrDrawHLineInt ebenfalls funktionsbegrenzt statt Exact-Block.
+$hFuncToken='static void swrDrawHLineInt('
+$hStart=$d.IndexOf($hFuncToken,[StringComparison]::Ordinal)
+if($hStart -lt 0){
+    throw "V36.2 swrDrawHLineInt Funktion nicht gefunden"
+}
+
+$hNext=$d.IndexOf("static void swrDrawVLineInt(",$hStart,[StringComparison]::Ordinal)
+if($hNext -lt 0){
+    throw "V36.2 swrDrawHLineInt Funktionsende nicht gefunden"
+}
+
+$hBody=$d.Substring($hStart,$hNext-$hStart)
+
+# Suche nur die semantisch stabile alphaBlend-Schleife. Whitespace/CRLF egal.
+$hPattern='(?ms)(uintpixel_t\s*\*line\s*=\s*&swr->fb\[dy\s*\*\s*swr->fbPitch\s*\+\s*dx\]\s*;\s*)(for\s*\(\s*int\s+i\s*=\s*0\s*;\s*i\s*<\s*dw\s*;\s*i\+\+\s*\)\s*alphaBlend\s*\(\s*&line\[i\]\s*,\s*color\s*,\s*srcalpha\s*,\s*invalpha\s*\)\s*;)'
+$hm=[regex]::Matches($hBody,$hPattern)
+
+if($hm.Count -ne 1){
+    throw "V36.2 HLine alphaBlend-Schleife nicht eindeutig: $($hm.Count)"
+}
+
+$hReplace=@"
+`$1
+        // V36.2: exact normal/full-alpha overwrite fastpath.
+        if (srcalpha > 253 && invalpha < 3) {
+            for (int i = 0; i < dw; i++)
+                line[i] = color;
+        } else {
+            for (int i = 0; i < dw; i++)
+                alphaBlend(&line[i], color, srcalpha, invalpha);
+        }
+"@
+
+$hBody=[regex]::Replace($hBody,$hPattern,$hReplace,1)
+$d=$d.Substring(0,$hStart)+$hBody+$d.Substring($hNext)
+
+# ==============================================================
+# 4) OPTIONAL: vorhandenen V28 opaken Sprite-Fastpath erweitern.
+#
+# Falls V28s Loop-Anker in diesem Quellstand installiert wurde, darf der
+# direkte Store auch bei einem Tint erfolgen: bei Texture-Alpha 255,
+# normalem Blend und Draw-Alpha 1.0 ist dst=tint(src) exakt.
+# Wenn V28 den Fastpath wegen des CPU-Shader-Loops nicht installieren
+# konnte, ist das KEIN Buildfehler; V36 Tint/HLine bleiben trotzdem aktiv.
+# ==============================================================
+
+$v28Pattern='(?ms)if \(srcalpha >= 255 && invalpha <= 1 &&\s*\(tintColor & 0xFFFFFF\) == 0xFFFFFF && v28px\.p\.a == 255\)\s*dstline\[x\] = pixel;'
+$v28Count=([regex]::Matches($d,$v28Pattern)).Count
+
+if($v28Count -gt 0){
+    $v28Replace=@"
+if (srcalpha >= 255 && invalpha <= 1 && v28px.p.a == 255)
+                        dstline[x] = tint(tintColor, pixel);
+"@
+    $d=[regex]::Replace($d,$v28Pattern,$v28Replace)
+    Write-Host "V36: $v28Count vorhandene V28 Sprite-Fastpaths fuer Tint erweitert."
+}else{
+    Write-Host "V36: V28 Sprite-Fastpath in diesem Shader-Quellpfad nicht vorhanden; sichere Tint/HLine-Fastpaths aktiv."
+}
+
+[IO.File]::WriteAllText($swDrawing.FullName,$d)
+
+# Harte Verifikation.
+$vc=Get-Content -Raw $vm.FullName
+$pc=Get-Content -Raw $pixelHeader.FullName
+$dc=Get-Content -Raw $swDrawing.FullName
+
+if(-not $vc.Contains("V36DPAD: duplicate gamepad dpad pressed path suppressed")){
+    throw "V36 DPad-Patch fehlt"
+}
+if(-not $pc.Contains("V36.2: exact fast path for binary RGB tints")){
+    throw "V36 Tint-Fastpath fehlt"
+}
+if(-not $dc.Contains("V36.2: exact normal/full-alpha overwrite fastpath")){
+    throw "V36 HLine-Fastpath fehlt"
+}
+
+Write-Host "V36.2 verifiziert: D-Pad Single-Step + SW Results/Death Fastpaths; Enemy/HUD/Kollision unveraendert."
+'@
+
+
+# ----------------------------------------------------------------------
+# V37
+# 1) Den zusaetzlichen scrDrawHud4x3Top-Pfad im TATE-0 Draw unterdruecken.
+#    GEM HIGH selbst, Health, Gems und vertikale Ammo bleiben unveraendert.
+# 2) Border/Background-Fallback: ein sehr grosses GUI-Sprite bzw. ein grosser
+#    schwarzer GUI-Fill darf den bereits praesentierten 160x284-Spielbereich
+#    nicht wieder schwarz ueberdecken. Nur der zentrierte Game-Viewport wird
+#    dabei ausgespart; Seiten/Border bleiben sichtbar.
+#
+# Alle V37-Patches sind funktionsbegrenzt. Keine fragilen mehrzeiligen
+# Contains()-Quelltextanker.
+# ----------------------------------------------------------------------
+$v37 = @'
+Write-Host "V38: Duplicate 4:3 HUD entfernen + Border-Layering..."
+
+$roots=@((Get-Location).Path,$env:TEMP)|Select-Object -Unique
+$vm=$null
+$swDrawing=$null
+
+foreach($root in $roots){
+    if(-not $root -or -not(Test-Path $root)){continue}
+
+    if(-not $vm){
+        $vm=Get-ChildItem $root -Filter vm_builtins.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    if(-not $swDrawing){
+        $swDrawing=Get-ChildItem $root -Filter sw_drawing.c -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+}
+
+if(-not $vm){throw "V37 vm_builtins.c fehlt"}
+if(-not $swDrawing){throw "V37 sw_drawing.c fehlt"}
