@@ -13,7 +13,7 @@ $text = foreach ($name in $names) {
     ([IO.File]::ReadAllText($path)).TrimEnd("`r", "`n")
 }
 
-$joined = $text -join "`n"
+$joined = ($text -join "`n") + "`n"
 [IO.File]::WriteAllText($Out, $joined, [Text.UTF8Encoding]::new($false))
 
 $expected = "c42829bfda88e087a15ac214315091802e661e76adceec8e9b442dc018b88f22"
@@ -25,7 +25,7 @@ if ($lineCount -ne 1462) {
 }
 
 if ($actual -ne $expected) {
-    Write-Warning "V38 reconstruction hash differs from the historical Windows hash. Continuing only because the independently required 1462-line structure matches. Actual SHA256: $actual"
+    throw "V38 reconstruction hash mismatch. Expected $expected, got $actual"
 }
 
 Write-Host "V38 builder reconstructed successfully."
