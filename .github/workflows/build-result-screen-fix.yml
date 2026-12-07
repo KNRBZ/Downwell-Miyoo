@@ -1,0 +1,47 @@
+name: Build Downwell result-screen FPS fix
+
+on:
+  push:
+    branches:
+      - fix/result-screen-cpu-shader
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reconstruct verified V38 builder
+        shell: pwsh
+        run: ./build/RECONSTRUCT_V38.ps1
+
+      - name: Build ARM32 runner with result-screen CPU shader bypass
+        shell: pwsh
+        run: ./build/BUILD_DOWNWELL_V38_BOOTSTRAP.ps1
+
+      - name: Verify result-screen patch in output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s Downwell_V38_Output/butterscotch
+          strings Downwell_V38_Output/butterscotch | grep -F 'V38RESULT: rmResult CPU palette shader bypass active'
+          file Downwell_V38_Output/butterscotch
+          sha256sum Downwell_V38_Output/butterscotch
+
+      - name: Upload runner artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Downwell-Miyoo-V38-result-screen-fix
+          path: |
+            Downwell_V38_Output/butterscotch
+            Downwell_V38_Output/SHA256.txt
+            Downwell_V38_Output/README.txt
+            Downwell_V38_Output/build.log
+          if-no-files-found: error
+          retention-days: 30
